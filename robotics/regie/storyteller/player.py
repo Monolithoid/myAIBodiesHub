@@ -145,15 +145,35 @@ class Bookmarks:
                               int("sound" in passage)))
             self._db.commit()
 
-    def index(self, story: Story) -> int:
+    def put_chapter(self, story: Story, chapter: int):
+        """On the start of a chapter, prepared or not."""
         with self._lock:
-            row = self._db.execute("SELECT chapter, seg, sound FROM bookmarks WHERE story = ?",
-                                   (story.id,)).fetchone()
+            self._db.execute("INSERT OR REPLACE INTO bookmarks (story, chapter, seg, updated,"
+                             " sound) VALUES (?, ?, 0, ?, 0)", (story.id, chapter, time.time()))
+            self._db.commit()
+
+    def _row(self, story: Story) -> tuple | None:
+        with self._lock:
+            return self._db.execute("SELECT chapter, seg, sound FROM bookmarks WHERE story = ?",
+                                    (story.id,)).fetchone()
+
+    def index(self, story: Story) -> int:
+        row = self._row(story)
         if row is None:
             return 0
+        waiting = self.waiting(story)
+        if waiting:         # the last passage before the missing chapter
+            return max(i for i, p in enumerate(story.passages) if p["chapter"] < waiting)
         # The script may have changed: the first passage at or after the bookmark.
         return next((i for i, p in enumerate(story.passages)
                      if (p["chapter"], p["seg"], int("sound" in p)) >= tuple(row)), 0)
+
+    def waiting(self, story: Story) -> int | None:
+        """The chapter the bookmark waits for: not prepared yet, after a prepared one."""
+        row = self._row(story)
+        if row is None or not story.chapter(0) < row[0] <= story.header["chapters"]:
+            return None
+        return None if any(p["chapter"] == row[0] for p in story.passages) else row[0]
 
 
 class Clock:
@@ -335,6 +355,10 @@ class Player:
                 if self._worker is not None and self._worker.is_alive():
                     raise PlayerError("la lecture précédente se termine, réessaie")
                 story = self.library.load(story_id or (self._story.id if self._story else ""))
+                waiting = self.bookmarks.waiting(story)
+                if waiting:
+                    raise PlayerError(f"chapitre {waiting} pas encore préparé "
+                                      "(⏮ pour réécouter)")
                 index = self.bookmarks.index(story)
                 try:
                     self.activity.take(self._view(story, index))
@@ -393,8 +417,10 @@ class Player:
                 else:
                     raise PlayerError("choisis une histoire")
                 self._story = story
-                self._index = story.seek(self.bookmarks.index(story), unit, delta)
-                self.bookmarks.put(story, self._index)
+                current = self.bookmarks.index(story)
+                self._index = story.seek(current, unit, delta)
+                if self._index != current:      # nothing further: the bookmark stays
+                    self.bookmarks.put(story, self._index)
             else:
                 self._check_same(story_id)
                 if self._saying:
@@ -452,6 +478,10 @@ class Player:
             chapter=passage["chapter"], chapters=story.header["chapters"],
             passage=self._index - story.chapter_start(self._index) + 1, passages=len(in_chapter),
             seg=passage["seg"], text=passage["text"])
+        if self._status == STOPPED:
+            waiting = self.bookmarks.waiting(story)
+            if waiting:
+                state["waiting"] = waiting
         if self._pending or self._target is not None:
             target = None
             if self._target is not None:
@@ -632,7 +662,17 @@ class Player:
             self._saying = False
             if target is not None:
                 following = target
-            if following >= len(story.passages):
+            current = story.chapter(self._index)
+            over = following >= len(story.passages)
+            if (target is None and current < story.header["chapters"]
+                    and (over or story.chapter(following) > current + 1)):
+                story, start = self._chapter_ready(story, current + 1)
+                if start is None:
+                    self.bookmarks.put_chapter(story, current + 1)
+                    self.log(f"{story.id}: chapter {current + 1} not prepared yet")
+                    return False
+                following = start
+            elif over:
                 self.bookmarks.put(story, 0)      # the end: next time from the start
                 self._index = 0
                 self.log(f"{story.id}: end of the story")
@@ -648,6 +688,20 @@ class Player:
             if target is not None:
                 self._retime(following)
             return True
+
+    def _chapter_ready(self, story: Story, chapter: int) -> tuple[Story, int | None]:
+        """A chapter missing from the story read: it may have been prepared meanwhile.
+        (the story to go on with, index of the chapter's start or None)."""
+        try:
+            fresh = self.library.load(story.id)
+        except PlayerError as e:
+            self.log(f"{story.id} not reloaded: {e}")
+            return story, None
+        start = next((i for i, p in enumerate(fresh.passages) if p["chapter"] == chapter), None)
+        if start is None:
+            return story, None
+        self._story = fresh
+        return fresh, start
 
     def _pause_after(self, passage: dict, following: int):
         """The silence after a passage; a command cuts it short."""

@@ -14,7 +14,8 @@ web — the /stories/… routes of the control room (the token is checked by reg
   POST /stories/import {"story", "title", "author", "year", "filename", "content" (base64),
                         "rule"?}
   POST /stories/book   {"story", "title", "author", "year"}
-  POST /stories/prepare {"story", "chapter", "overwrite"?}
+  POST /stories/prepare {"story", "chapter" (number or "all" those left), "overwrite"?}
+                        or {"story", "stop": true}: no chapter after the current one
   GET  /stories/sounds?story=             sounds the story asks for, and the bank's files
   GET  /stories/sounds/file?name=         {"name", "content" (base64)}: to listen to it
   POST /stories/sounds/upload {"name", "content" (base64 MP3)}: a new file of the bank
@@ -127,7 +128,11 @@ class StoryRoutes:
         """The routes that write a story's files; refused while it is being prepared."""
         root = player.library.root
         if path == "/stories/prepare":
-            self.preparation.start(root, story, body.get("chapter"), body.get("overwrite") is True)
+            if body.get("stop") is True:
+                self.preparation.stop(story)
+            else:
+                self.preparation.start(root, story, body.get("chapter"),
+                                       body.get("overwrite") is True)
             return self.preparation.state()
         if self.preparation.busy(story):
             raise ValueError("un chapitre de ce livre est en préparation")

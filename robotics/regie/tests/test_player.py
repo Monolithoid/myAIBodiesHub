@@ -163,6 +163,56 @@ class TestReading(Base):
         self.assertEqual([v["chapter"] for v in self.activity.views], [1, 2, 3])
         self.assertEqual(self.player.state()["seg"], 1)     # next time from the start
 
+    def test_the_bookmark_waits_for_the_next_chapter(self):
+        self.write("part", HEADER, ENTRIES[:3])       # chapter 1 of 3
+        self.player.play("part")
+        self.bodies.wait(1)
+        self.hear("t1", "t2", "t3")
+        self.finish_to("stopped")
+        until(lambda: not self.activity.running)
+        self.player._worker.join(3)
+        state = self.player.state("part")
+        self.assertEqual((state["waiting"], state["seg"]), (2, 3))
+        with self.assertRaisesRegex(player.PlayerError, "chapitre 2 pas encore préparé"):
+            self.player.play("part")
+        self.assertFalse(self.activity.running)
+        self.assertEqual(self.player.seek("passage", 1, "part")["waiting"], 2)
+        script = self.root / "part" / "01.script.jsonl"
+        script.write_text(prerecording.dumps(HEADER, ENTRIES[:6]))      # chapter 2 prepared
+        state = self.player.state("part")
+        self.assertEqual((state["seg"], state.get("waiting")), (4, None))
+        self.player.play("part")
+        self.assertEqual(self.bodies.wait(5), "Je vous lis Voyage, de Jules Verne, chapitre 2.")
+        self.hear("t4")
+
+    def test_a_missing_chapter_is_waited_for(self):
+        self.write("gap", HEADER, ENTRIES[:3] + ENTRIES[6:])      # no chapter 2
+        self.player.play("gap")
+        self.bodies.wait(1)
+        self.hear("t1", "t2", "t3")
+        self.finish_to("stopped")
+        self.player._worker.join(3)
+        state = self.player.state("gap")
+        self.assertEqual((state["waiting"], state["seg"]), (2, 3))
+        state = self.player.seek("chapter", 1, "gap")             # the gap skipped on demand
+        self.assertEqual((state["seg"], state.get("waiting")), (7, None))
+
+    def test_a_chapter_prepared_during_the_reading_follows(self):
+        self.write("part", HEADER, ENTRIES[:3])
+        self.player.play("part")
+        self.bodies.wait(1)
+        self.hear("t1", "t2", "t3")
+        (self.root / "part" / "01.script.jsonl").write_text(
+            prerecording.dumps(HEADER, ENTRIES[:6]))
+        self.hear("Chapitre 2.", "t4")
+
+    def test_back_from_a_waiting_bookmark(self):
+        self.write("part", HEADER, ENTRIES[:3])
+        marks = self.player.bookmarks
+        marks.put_chapter(player.Library(self.root).load("part"), 2)
+        state = self.player.seek("chapter", -1, "part")
+        self.assertEqual((state["seg"], state.get("waiting")), (1, None))
+
     def test_perform_order(self):
         self.write("g", HEADER, [passage(1, 1, emotion="angry", energy="high",
                                          gesture={"emotion": "angry", "intensity": 0.7})])
