@@ -119,13 +119,15 @@ def llm_client(env):
 
 
 class Preparation:
-    """One chapter at a time, in the background (several minutes with a real LLM)."""
+    """One book at a time, in the background (several minutes a chapter with a real LLM):
+    one chapter, or all those left, in order."""
 
     def __init__(self, llm, log=lambda text: None):
         self._llm = llm
         self._log = log
         self._lock = threading.Lock()
-        self._job = {"running": False, "story": "", "chapter": 0, "log": [], "error": ""}
+        self._job = {"running": False, "story": "", "chapter": 0, "log": [], "error": "",
+                     "remaining": 0, "stopping": False}
 
     def state(self) -> dict:
         with self._lock:
@@ -136,21 +138,45 @@ class Preparation:
             return self._job["running"] and self._job["story"] == story_id
 
     def start(self, root, story_id: str, chapter, overwrite: bool = False):
+        """chapter: a number, or "all" for every chapter without a script (never overwritten)."""
         directory = _directory(root, story_id)
         meta = _meta(directory)
-        if type(chapter) is not int or not 1 <= chapter <= meta["chapters"]:
-            raise ValueError("chapitre inconnu")
-        if _script(directory, chapter).exists() and not overwrite:
-            raise ValueError("chapitre déjà préparé (le préparer à nouveau écrase son script)")
+        if chapter == "all":
+            chapters = [n for n in range(1, meta["chapters"] + 1)
+                        if not _script(directory, n).exists()]
+            if not chapters:
+                raise ValueError("tous les chapitres sont déjà préparés")
+        else:
+            if type(chapter) is not int or not 1 <= chapter <= meta["chapters"]:
+                raise ValueError("chapitre inconnu")
+            if _script(directory, chapter).exists() and not overwrite:
+                raise ValueError(
+                    "chapitre déjà préparé (le préparer à nouveau écrase son script)")
+            chapters = [chapter]
         with self._lock:
             if self._job["running"]:
                 raise ValueError("une préparation est déjà en cours")
-            self._job = {"running": True, "story": directory.name, "chapter": chapter,
-                         "log": [], "error": ""}
+            self._job = {"running": True, "story": directory.name, "chapter": chapters[0],
+                         "log": [], "error": "", "remaining": len(chapters) - 1,
+                         "stopping": False}
         try:
-            threading.Thread(target=self._run, args=(directory, chapter), daemon=True).start()
+            threading.Thread(target=self._run, args=(directory, chapters), daemon=True).start()
         except RuntimeError as e:
             self._end(f"préparation impossible à lancer : {e}")
+
+    def stop(self, story_id: str):
+        """No further chapter: the one being prepared is finished."""
+        with self._lock:
+            if not self._job["running"] or self._job["story"] != story_id:
+                raise ValueError("aucune préparation en cours pour ce livre")
+            self._job["stopping"] = True
+
+    def _next(self, chapter: int, remaining: int) -> bool:
+        with self._lock:
+            if self._job["stopping"]:
+                return False
+            self._job.update(chapter=chapter, remaining=remaining)
+            return True
 
     def _note(self, text: str):
         self._log(f"story preparation: {text}")
@@ -161,10 +187,15 @@ class Preparation:
         with self._lock:
             self._job.update(running=False, error=error)
 
-    def _run(self, directory: pathlib.Path, chapter: int):
+    def _run(self, directory: pathlib.Path, chapters: list[int]):
+        """The first failure ends the run: a chapter builds on the previous one."""
         error = ""
         try:
-            prepare.annotate_chapter(directory, chapter, self._llm(), self._note)
+            client = self._llm()
+            for position, chapter in enumerate(chapters):
+                if position and not self._next(chapter, len(chapters) - position - 1):
+                    break
+                prepare.annotate_chapter(directory, chapter, client, self._note)
         except Exception as e:     # file, network, API and refused answers of the LLM
             error = f"{type(e).__name__} : {e}"
             self._log(f"story preparation failed: {error}")

@@ -1,8 +1,8 @@
 # Stories: NAO reads a book on stream
 
 NAO reads and acts a public domain book during a stream. The book is prepared once,
-offline, into a **pre-recording**; reading it needs no LLM. Today: preparation of one
-chapter from the command line, and reading from the control room.
+offline, into a **pre-recording**; reading it needs no LLM. Preparation from the control
+room or the command line, and reading from the control room.
 
 ```
 book.txt ─ import, segmentation (code) ─ characters sheet + director (LLM) ─► NN.script.jsonl
@@ -53,10 +53,14 @@ Control room → **Histoires**, section **Livres**:
    several minutes with some models). Prepare the chapters in order: the character
    sheet grows and the previous summary is recalled. "Préparer à nouveau" overwrites
    the script, hand edits included.
+   "Préparer les chapitres restants" prepares every chapter without a script, in order;
+   it stops at the first failure (press it again to go on), or after the current
+   chapter with "Arrêter après ce chapitre". It never overwrites a script.
 3. Title, author and year can be corrected at any time while the story is stopped; the
    scripts are updated. Once a chapter is prepared, the story can be read.
 
-The state of a preparation is kept in memory: restarting `regie` interrupts it.
+The state of a preparation is kept in memory: restarting `regie` interrupts it (the
+chapters already written stay).
 
 ## Prepare a chapter from the command line
 
@@ -164,6 +168,10 @@ Control room → **Histoires** (`/stories?token=$REGIE_TOKEN`): pick the story, 
   there a command applies at the end of the current passage.
 - ⏸ keeps the activity. ⏹ saves the bookmark and gives it back; when already stopped,
   it frees a `story` activity left behind.
+- Chapters follow each other, including one prepared during the reading. Before a
+  chapter not prepared yet, the reading stops and the bookmark waits for it: ▶ is
+  refused until it is prepared (⏮ to hear the previous ones again; ⏭ skips a gap to a
+  later prepared chapter). At the end of the book, the bookmark goes back to the start.
 - ⏮ goes to the start of the chapter, then to the previous one.
 
 The games overlay (`game-master`, `/overlay`) shows the title, the author, the year

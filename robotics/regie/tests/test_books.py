@@ -131,6 +131,46 @@ class TestPreparation(Base):
         for chapter in (0, 3, "1", None):
             self.assertEqual(self.prepare(chapter)[0], 409, chapter)
 
+    def scripts(self):
+        return sorted(p.name for p in (self.root / "voyage" / "chapters").glob("*.script.jsonl"))
+
+    def test_all_the_chapters_left(self):
+        self.add()
+        self.prepare(2)
+        script = self.root / "voyage" / "chapters" / "02.script.jsonl"
+        before = script.stat().st_mtime_ns
+        self.assertEqual(self.prepare("all", overwrite=True)[0], 200)
+        self.assertEqual(self.scripts(), ["01.script.jsonl", "02.script.jsonl"])
+        self.assertEqual(script.stat().st_mtime_ns, before)
+        self.assertEqual(self.prepare("all")[0], 409)        # nothing left
+
+    def test_stop_after_the_current_chapter(self):
+        self.add()
+        self.assertEqual(self.post("prepare", story="voyage", stop=True)[0], 409)
+        release = threading.Event()
+        self.client.hold = lambda: release.wait(5)
+        _, job = self.post("prepare", story="voyage", chapter="all")
+        self.assertEqual((job["chapter"], job["remaining"]), (1, 1))
+        self.assertEqual(self.post("prepare", story="autre", stop=True)[0], 409)
+        self.assertTrue(self.post("prepare", story="voyage", stop=True)[1]["stopping"])
+        release.set()
+        self.assertEqual(self.wait()["error"], "")
+        self.assertEqual(self.scripts(), ["01.script.jsonl"])
+
+    def test_a_failure_ends_the_run(self):
+        self.add()
+        calls = []
+
+        def fail():
+            calls.append(1)
+            raise RuntimeError("quota")
+
+        self.client.hold = fail
+        self.post("prepare", story="voyage", chapter="all")
+        state = self.wait()
+        self.assertEqual((state["chapter"], len(calls), self.scripts()), (1, 1, []))
+        self.assertIn("quota", state["error"])
+
     def test_failure_reported(self):
         self.add()
 

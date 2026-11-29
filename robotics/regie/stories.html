@@ -132,8 +132,11 @@
       <button type="submit" class="text" id="booksave">Importer</button>
     </form>
     <div class="msg" id="bookmessage" role="status"></div>
+    <button type="button" class="text" id="prepareall" hidden></button>
+    <div id="job" hidden><div id="jobstatus" role="status"></div>
+      <button type="button" class="text" id="jobstop" hidden>Arrêter après ce chapitre</button>
+      <div id="joblog" class="muted"></div></div>
     <ul id="chapters"></ul>
-    <div id="job" hidden><div id="jobstatus" role="status"></div><div id="joblog" class="muted"></div></div>
   </section>
 </main>
 <script>
@@ -172,10 +175,11 @@ function render(next) {
   $("status").className = status;
   const shown = state.story && state.story === $("story").value;
   $("position").textContent = shown
-    ? `chapitre ${state.chapter} / ${state.chapters} — passage ${state.passage} / ${state.passages}`
+    ? state.waiting ? `chapitre ${state.waiting} / ${state.chapters} pas encore préparé`
+    : `chapitre ${state.chapter} / ${state.chapters} — passage ${state.passage} / ${state.passages}`
       + (state.lag_ms > 500 ? ` — retard ${(state.lag_ms / 1000).toFixed(1)} s` : "")
     : "";
-  $("text").textContent = shown ? state.text : "";
+  $("text").textContent = shown && !state.waiting ? state.text : "";
   const pending = state.pending, parts = [];
   if (pending) {
     if (pending.target) parts.push(`→ chapitre ${pending.target.chapter}, passage ${pending.target.passage}`);
@@ -435,12 +439,14 @@ function bookMessage(message, error) {
   $("bookmessage").className = error ? "msg err" : "msg";
 }
 
-function showBook(next) {
+function showBook(next, keepForm) {
   shownBook = next;
   for (const field of document.querySelectorAll("#bookform .import")) field.hidden = !!next;
   $("file").required = $("newid").required = !next;
   $("booksave").textContent = next ? "Enregistrer" : "Importer";
-  for (const key of ["title", "author", "year"]) $(key).value = next ? next[key] ?? "" : "";
+  if (!keepForm) {
+    for (const key of ["title", "author", "year"]) $(key).value = next ? next[key] ?? "" : "";
+  }
   $("chapters").replaceChildren(...(next ? next.chapters : []).map(c => {
     const item = document.createElement("li");
     const label = document.createElement("span");
@@ -455,7 +461,13 @@ function showBook(next) {
     item.append(label, button);
     return item;
   }));
+  const left = unprepared().length;
+  $("prepareall").hidden = !left;
+  $("prepareall").textContent = `Préparer les chapitres restants (${left})`;
+  $("prepareall").disabled = preparing;
 }
+
+const unprepared = () => shownBook ? shownBook.chapters.filter(c => !c.prepared) : [];
 
 async function loadBooks(selected) {
   const { books, job } = await call("GET", "stories/books");
@@ -468,48 +480,77 @@ async function loadBooks(selected) {
   await openBook();
 }
 
-async function openBook() {
+async function openBook(keepForm) {
   const id = $("book").value;
   if (!id) return showBook(null);
   const next = await call("GET", "stories/book?story=" + encodeURIComponent(id));
-  if ($("book").value === id) showBook(next);
+  if ($("book").value === id) showBook(next, keepForm);
 }
 
 function renderJob(job) {
   preparing = job.running;
   $("job").hidden = !job.story;
   const what = `${job.story}, chapitre ${job.chapter}`;
-  $("jobstatus").textContent = job.running ? `Préparation en cours : ${what}…`
-    : job.error ? `Préparation échouée (${what}) : ${job.error}` : `Préparation terminée : ${what}.`;
+  const then = job.stopping ? " (arrêt après ce chapitre)"
+    : job.remaining ? ` (puis ${job.remaining} autre(s))` : "";
+  $("jobstop").hidden = !(job.running && job.remaining && !job.stopping);
+  $("jobstop").dataset.story = job.story;
+  $("jobstatus").textContent = job.running ? `Préparation en cours : ${what}…${then}`
+    : job.error ? `Préparation échouée (${what}) : ${job.error}`
+    : job.stopping && job.remaining ? `Préparation arrêtée après : ${what}.`
+    : `Préparation terminée : ${what}.`;
   $("jobstatus").className = job.error ? "err" : "";
   $("joblog").textContent = (job.log || []).join("\n");
   for (const button of $("chapters").querySelectorAll("button")) button.disabled = job.running;
+  $("prepareall").disabled = job.running;
 }
 
 async function prepare(chapter) {
   if (chapter.prepared && !confirm(
       "Préparer à nouveau ce chapitre écrase son script, corrections à la main comprises. Continuer ?")) return;
+  await requestPreparation(
+    { story: shownBook.id, chapter: chapter.chapter, overwrite: chapter.prepared });
+}
+
+async function requestPreparation(body) {
   bookMessage("");
   try {
-    renderJob(await call("POST", "stories/prepare",
-      { story: shownBook.id, chapter: chapter.chapter, overwrite: chapter.prepared }));
+    renderJob(await call("POST", "stories/prepare", body));
     watchJob();
   } catch (e) {
     bookMessage(e.message, true);
   }
 }
 
+$("prepareall").addEventListener("click", () => {
+  const left = unprepared();
+  const minutes = left.reduce((sum, c) => sum + c.minutes, 0);
+  if (confirm(`Préparer ${left.length} chapitre(s), ≈ ${minutes} min de lecture, un par un avec le LLM ?`)) {
+    requestPreparation({ story: shownBook.id, chapter: "all" });
+  }
+});
+$("jobstop").addEventListener("click", () =>
+  requestPreparation({ story: $("jobstop").dataset.story, stop: true }));
+
 let watching = false;
 async function watchJob() {
   if (watching) return;
   watching = true;
   try {
+    let current = null;
     for (;;) {
       await new Promise(done => setTimeout(done, 2000));
       let job;
       try { ({ job } = await call("GET", "stories/books")); } catch (e) { continue; }
       renderJob(job);
       if (!job.running) break;
+      if (current !== null && current !== job.chapter) {      // one more chapter is ready
+        try {
+          if (shownBook && shownBook.id === job.story) await openBook(true);
+          await loadStories();
+        } catch (e) { continue; }     // tried again at the next turn
+      }
+      current = job.chapter;
     }
     await openBook();
     await loadStories();
