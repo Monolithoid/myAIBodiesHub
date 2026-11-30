@@ -16,6 +16,12 @@ reading stops, whatever the reason, errors included.
   long; a command given after that applies one passage later
   "at_ms": the text waits for that instant on the story clock (paused with the reading)
 
+Between two passages, the reader asks body-gateway to say the answer waiting for a
+viewer's message (if any), then reads the last text again (once: a second answer after
+the same text does not repeat it); no repeat after a seek.  Paused, it asks every
+REPLY_POLL_S.  The story clock stands still meanwhile.  At the end of the reading, an
+answer still waiting is dropped.
+
 A sound with a file of the bank (sounds.py) is a passage too, played like a sentence
 by the same voices ("as if NAO made the noise"), captioned "[theme]"; a sound
 without a file, or whose file is missing, is skipped.
@@ -222,7 +228,7 @@ def _call(url: str, body: dict | None = None, headers: dict | None = None,
 
 
 class BodyGateway:
-    """POST /perform and GET /speaking of body-gateway."""
+    """POST /perform, GET /speaking and POST /story/reply of body-gateway."""
 
     def __init__(self, url: str):
         self.url = url.rstrip("/")
@@ -241,6 +247,15 @@ class BodyGateway:
         if status != 200:
             raise PlayerError(f"body-gateway /perform : {status} {data.get('error', '')}")
         return data
+
+    def reply(self, order: dict) -> bool:
+        """Has the answer waiting for a viewer's message said; False when there is none
+        (or body-gateway cannot now, or is too old to know the route)."""
+        try:
+            status, data = _call(f"{self.url}/story/reply", order, timeout=150)
+        except TimeoutError:
+            return True      # queued there: wait for it like a sentence
+        return status == 200 and data.get("said") is True
 
     def speaking(self) -> tuple[bool, bool]:
         """(a sentence is being said or waits, the last one sent has started)."""
@@ -317,15 +332,19 @@ class Player:
     BUSY_RETRY_S = 1.0
     BUSY_TRIES = 120
     NETWORK_TRIES = 3
+    REPLY_POLL_S = 2.0     # while paused
 
     def __init__(self, library: Library, bookmarks: Bookmarks, bodies, activity,
-                 log=lambda text: None, clock: Clock | None = None):
+                 log=lambda text: None, clock: Clock | None = None,
+                 chat_delay=lambda: None):
         self.library = library
         self.bookmarks = bookmarks
         self.bodies = bodies
         self.activity = activity
         self.log = log
+        self.chat_delay = chat_delay    # seconds between two viewers' messages
         self._ahead: int | None = None  # passage already sent behind the one being said
+        self._repeated: int | None = None    # text already read again after an answer
         self.clock = clock or Clock()
         self._cond = threading.Condition()
         self._status = STOPPED
@@ -367,7 +386,7 @@ class Player:
                     self._release()
                     raise
                 self._story, self._index = story, index
-                self._pending = self._target = self._ahead = None
+                self._pending = self._target = self._ahead = self._repeated = None
                 self._error, self._lag_ms = "", 0
                 self._saying = True             # the resume sentence: commands wait
                 self._chapter = story.chapter(index)
@@ -519,6 +538,13 @@ class Player:
                 self._pending = self._target = None
                 self.clock.pause()
             self._release()
+            self._drop_reply()
+
+    def _drop_reply(self):
+        try:
+            self.bodies.reply({"drop": True})
+        except Exception as e:
+            self.log(f"story reply not dropped: {e}")
 
     def _fail(self, message: str):
         self.log(f"story stopped on an error: {message}")
@@ -565,12 +591,58 @@ class Player:
             if sent is not None:
                 self._chained()
                 continue
-            following = self._index + 1
+            replied = self._reply()
+            again = self._read_again() if replied else None
+            following = self._index + 1 if again is None else again
             moved = self._target is not None
             if not self._settle(following):
                 return
-            if not moved:
+            if again is not None and not moved:
+                with self._cond:
+                    self._retime(again)
+            if not moved and not replied:
                 self._pause_after(passage, following)
+
+    def _reply(self) -> bool:
+        """Between two passages: says the answer waiting for a viewer, if any."""
+        with self._cond:
+            if self._status == STOPPED or self._pending == STOPPED:
+                return False
+            self.clock.pause()
+        try:
+            return self._ask_reply()
+        finally:
+            with self._cond:
+                if self._status == PLAYING:
+                    self.clock.resume()
+
+    def _ask_reply(self) -> bool:
+        order = self._with_delay({})
+        try:
+            if not self.bodies.reply(order):
+                return False
+        except OSError as e:         # the reading itself reports a body-gateway down
+            self.log(f"story reply not asked: {e}")
+            return False
+        self._wait_spoken()
+        return True
+
+    def _read_again(self) -> int | None:
+        """Where to read again from after an answer: the passage just heard, or the text
+        before it when it is a sound.  None when that text was already read again."""
+        with self._cond:
+            story, index = self._story, self._index
+            while ("sound" in story.passages[index] and index > 0
+                   and story.chapter(index - 1) == story.chapter(index)):
+                index -= 1
+            if index == self._repeated:
+                return None
+            self._repeated = index
+            return index
+
+    def _with_delay(self, order: dict) -> dict:
+        delay = self.chat_delay()
+        return order if delay is None else {**order, "chat_delay_s": delay}
 
     def _taken_away(self) -> bool:
         if self.activity.held() is not False:
@@ -635,22 +707,24 @@ class Player:
 
     def _next_passage(self) -> dict | None:
         """Waits while paused and until the passage's instant; marks it as being said."""
-        with self._cond:
-            while True:
+        while True:
+            with self._cond:
                 if self._status == STOPPED:
                     return None
                 if self._status == PAUSED:
-                    self._cond.wait()
-                    continue
-                passage = self._story.passages[self._index]
-                at_ms = passage.get("at_ms")
-                wait = 0.0 if at_ms is None else (at_ms - self.clock.ms()) / 1000
-                if wait > 0:
-                    self._cond.wait(min(wait, 1.0))   # a command wakes the wait up
-                    continue
-                self._lag_ms = 0 if at_ms is None else int(-wait * 1000)
-                self._saying = True
-                return passage
+                    if self._cond.wait(self.REPLY_POLL_S):
+                        continue
+                else:
+                    passage = self._story.passages[self._index]
+                    at_ms = passage.get("at_ms")
+                    wait = 0.0 if at_ms is None else (at_ms - self.clock.ms()) / 1000
+                    if wait > 0:
+                        self._cond.wait(min(wait, 1.0))   # a command wakes the wait up
+                        continue
+                    self._lag_ms = 0 if at_ms is None else int(-wait * 1000)
+                    self._saying = True
+                    return passage
+            self._reply()        # paused for a while, without the lock
 
     def _settle(self, following: int) -> bool:
         """The sentence has been heard: bookmark on the next passage (or the one asked
@@ -724,8 +798,8 @@ class Player:
                         **voices.speech_options(self._story.header, passage.get("speaker"))}]
         if passage.get("gesture"):
             actions.append({"type": "gesture", **passage["gesture"]})
-        return {"source": ACTIVITY, "emotion": passage["emotion"],
-                "energy": passage.get("energy", "medium"), "actions": actions}
+        return self._with_delay({"source": ACTIVITY, "emotion": passage["emotion"],
+                                 "energy": passage.get("energy", "medium"), "actions": actions})
 
     def _send(self, passage: dict) -> dict:
         """Sends one text to the bodies, waiting while body-gateway is busy."""
@@ -739,6 +813,9 @@ class Player:
     def _say(self, passage: dict):
         """Sends one text and waits until it has been spoken."""
         self._send(passage)
+        self._wait_spoken()
+
+    def _wait_spoken(self):
         while self._retry(self.bodies.speaking)[0]:
             time.sleep(self.SPEAKING_POLL_S)
 

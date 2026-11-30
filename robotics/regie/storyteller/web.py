@@ -4,6 +4,9 @@ web — the /stories/… routes of the control room (the token is checked by reg
   GET  /stories/list                      {"stories": [...]}
   GET  /stories/state?story=              state of the player (bookmark of ?story= when stopped)
   POST /stories/play  {"story"}
+  GET  /stories/settings                  {"chat_delay_s"}
+  POST /stories/settings {"chat_delay_s"} seconds between two viewers' messages answered
+                                          during a reading, applied from the next passage
   POST /stories/pause
   POST /stories/stop
   POST /stories/seek  {"story", "unit": "passage"|"chapter", "delta": -1|1}
@@ -29,7 +32,7 @@ import threading
 
 import base64
 
-from storyteller import books, sounds, voices
+from storyteller import books, settings, sounds, voices
 from storyteller import player as player_module
 
 STORIES_DIR = os.environ.get("STORIES_DIR", "/data/stories")
@@ -59,7 +62,7 @@ class StoryRoutes:
                     player_module.GameMasterActivity(
                         self.env.get("GAME_MASTER_URL", "").strip() or "http://game-master:8098",
                         self.env.get("GAME_TOKEN", "").strip()),
-                    log=self.log)
+                    log=self.log, chat_delay=lambda: settings.chat_delay(self.root))
             return self._player
 
     def get(self, path: str, query: dict) -> tuple[int, dict]:
@@ -68,6 +71,8 @@ class StoryRoutes:
                 return 200, {"stories": self.player().library.list()}
             if path == "/stories/state":
                 return 200, self.player().state(query.get("story", [""])[0])
+            if path == "/stories/settings":
+                return 200, settings.load(self.player().library.root)
             if path == "/stories/casting":
                 library = self.player().library
                 story = library.load(query.get("story", [""])[0])
@@ -104,6 +109,12 @@ class StoryRoutes:
                 return 200, player.stop()
             if path == "/stories/seek":
                 return 200, player.seek(str(body.get("unit")), body.get("delta"), story)
+            if path == "/stories/settings":
+                try:
+                    with self._files:
+                        return 200, settings.save(player.library.root, body)
+                except ValueError as e:
+                    return 409, {"error": str(e)}
             if path == "/stories/sounds/upload":
                 try:
                     with self._files:

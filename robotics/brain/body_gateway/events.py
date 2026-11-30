@@ -11,7 +11,8 @@ Every message shares these fields:
          produced share it ("" for events outside an interaction)
 
   input     source (webui|twitch|voice|sensor|dream|game|story), body, text, author
-  ignored   source, body, text, reason (wake_word|busy)
+  ignored   source, body, text, reason (wake_word|busy; while a story is read:
+            story, story_busy, story_delay, story_unsaid, story_mode.py)
   wake      source, body, text: lone wake word heard, the next sentence goes
             to the LLM; detector "local", model and score (0..1) when the static
             drone detected it itself (WAKE_MODE=local, openWakeWord)
