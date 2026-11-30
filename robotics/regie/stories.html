@@ -85,6 +85,11 @@
       <button type="button" data-cmd="seek" data-unit="chapter" data-delta="1" title="Chapitre suivant" aria-label="Chapitre suivant">⏭</button>
     </div>
     <div class="msg err" id="message" role="alert"></div>
+    <div class="row">
+      <label for="delay" title="Pendant la lecture, après un message traité, aucun autre n'est traité pendant ce délai">Délai entre deux messages (s)</label>
+      <input id="delay" type="number" min="0" max="3600" step="1">
+      <span id="delaymessage" class="muted" role="status"></span>
+    </div>
   </section>
   <section aria-live="polite">
     <div class="row"><span id="status">…</span><span id="position" class="muted"></span>
@@ -312,6 +317,32 @@ for (const button of document.querySelectorAll("button[data-cmd]")) {
   });
 }
 $("story").addEventListener("change", () => { commandError = ""; refresh(); loadCasting(); loadSounds(); });
+
+// Viewers' messages during a reading: one setting for every story.
+function delayMessage(message, error) {
+  $("delaymessage").textContent = message;
+  $("delaymessage").className = error ? "err" : "muted";
+}
+$("delay").addEventListener("change", async () => {
+  delayMessage("");
+  try {
+    const value = $("delay").value.trim();
+    const saved = await call("POST", "stories/settings",
+      { chat_delay_s: value === "" ? null : Number(value) });
+    $("delay").value = saved.chat_delay_s;
+    delayMessage("Enregistré.");
+  } catch (e) {
+    delayMessage(e.message, true);
+  }
+});
+async function loadSettings() {
+  try {
+    $("delay").value = (await call("GET", "stories/settings")).chat_delay_s;
+  } catch (e) {
+    delayMessage(e.message, true);
+  }
+}
+loadSettings();
 
 // Sounds: like the casting, loaded when the story changes or after a change.
 let soundStory = "";

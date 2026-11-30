@@ -107,6 +107,16 @@ with "sound", base64 MP3, is a noise played by the voices, its text the caption)
 while an inference runs; the answer says whether voice bodies got it ("voices"), 409
 for an "ahead" sentence (to queue behind the current one) when none is connected.
 
+While NAO reads a story (game-master activity "story", story_mode.py), a Twitch
+message is only sorted and answered by one LLM call, in the background:
+/chat answers {"speech": "", "story": "queued" | "story_busy" | "story_delay" |
+"error"}; the answer is said when the reader asks for it, POST /story/reply
+{"chat_delay_s"?} → {"said": bool, "voices"?} ({"drop": true}, at the end of a
+reading, gives it up).  Until then an "ahead" /perform is
+refused (409), and "chat_delay_s" of /perform or /story/reply sets the quiet delay
+after a message.  "ok nao", Open WebUI and sensors are real life, ahead of the
+stream: answered as usual.  Dreams are skipped during a story.
+
 Games with the viewers (ADR 010, game_link.py): with GAME_MASTER_URL and GAME_TOKEN,
 the prompt of a /chat message lists the games, or the running game's public state;
 a start_game / game_move action is forwarded to game-master, which settles it, and
@@ -149,6 +159,7 @@ import brain_client
 import events
 import game_link
 import persona
+import story_mode
 import viewers
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -391,6 +402,8 @@ class BodyGatewayNode(Node):
         self._speaking = body_rules.SpeakingTracker(SPEECH_START_GRACE_S, SPEAKING_MAX_S)
         self._running = True
         self._viewers = self._open_viewer_store()
+        # Chat messages received while a story is read (story_mode.py).
+        self._story_desk = story_mode.StoryDesk(self._story_given_up)
 
         # Queue of voice inference results waiting to be fetched by the WebUI Pipe
         self._voice_queue: collections.deque = collections.deque(maxlen=20)
@@ -894,6 +907,10 @@ class BodyGatewayNode(Node):
                     body = self._read_json()
                     if body is not None:
                         self._json(*node._perform(body))
+                elif self.path == "/story/reply":
+                    body = self._read_json()
+                    if body is not None:
+                        self._json(*node._story_reply(body if isinstance(body, dict) else {}))
                 elif self.path == "/viewers/reset":
                     self._viewer_reset()
                 elif self.path == "/viewers/missed":
@@ -1002,12 +1019,18 @@ class BodyGatewayNode(Node):
     # ─────────────────────────────────────────────────────────────────────────
 
     def _infer_sync(self, body_id: str, user_input: str, viewer: dict | None = None) -> dict:
+        source, author = events.chat_origin(user_input)
+        if source == "twitch":
+            view = story_mode.view_of(GAMES.state())
+            if view is not None:
+                self._state = "AWAKE"
+                return self._story_message(view, body_id, user_input, source, author, viewer)
+
         self._publish_cognitive("thinking")
         self._state = "AWAKE"
 
         # Wait up to 25 s for the lock — longer than UI timeout to handle slow LLMs,
         # but short enough to avoid blocking the HTTP thread indefinitely.
-        source, author = events.chat_origin(user_input)
         if not self._infer_lock.acquire(timeout=25):
             self._emit("ignored", source=source, body=body_id, text=user_input, reason="busy")
             self._remember(viewer)   # missed: NAO never answered
@@ -1243,6 +1266,109 @@ class BodyGatewayNode(Node):
             self._publish_cognitive("listening")
 
     # ─────────────────────────────────────────────────────────────────────────
+    # Messages while a story is read (story_mode.py)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _story_message(self, view: dict, body_id: str, user_input: str, source: str,
+                       author: str = "", viewer: dict | None = None) -> dict:
+        """Sorted in the background: the reader is never kept waiting."""
+        refused = self._story_desk.open()
+        if refused:
+            self._emit("ignored", source=source, body=body_id, text=user_input, reason=refused)
+            self._remember(viewer)   # missed
+            return {"speech": "", "story": refused}
+        interaction = events.new_id()
+        self._emit("input", interaction, source=source, body=body_id, text=user_input,
+                   author=author)
+        message = {"interaction": interaction, "body": body_id, "viewer": viewer,
+                   "text": user_input}
+        try:
+            threading.Thread(target=self._story_sort, args=(view, user_input, message),
+                             daemon=True).start()
+        except RuntimeError as e:
+            self._story_desk.failed()
+            self._emit("error", interaction, message=str(e))
+            self._remember(viewer)
+            return {"speech": "", "story": "error"}
+        return {"speech": "", "story": "queued"}
+
+    def _story_sort(self, view: dict, user_input: str, message: dict):
+        """The one LLM call: kind of the message and what NAO says (kept for the reader)."""
+        interaction, viewer = message["interaction"], message["viewer"]
+        started = time.monotonic()
+        try:
+            system = story_mode.system_prompt(persona.load_persona(BRAIN_PERSONA_FILE), view)
+            user = f"[{message['body']}] {user_input}"
+            if self._viewers is not None and (viewer or {}).get("login"):
+                login = str(viewer["login"])
+                system += "\n" + viewers.PROMPT_RULES
+                user = viewers.context_lines(str(viewer.get("name") or login),
+                                             self._viewers.get(login)) + "\n" + user
+            parsed = self._parse_json(self._brain_chat(
+                [{"role": "system", "content": system}, {"role": "user", "content": user}], 0.7))
+            answer = story_mode.answer_of(parsed)
+            if answer is None:
+                raise ValueError("réponse du LLM inutilisable pendant l'histoire")
+            self._emit("decision", interaction, thoughts=f"histoire : {answer['kind']}",
+                       emotion="", energy="",
+                       actions=[{"type": "speech", "text": answer["speech"]}],
+                       duration_s=round(time.monotonic() - started, 2))
+            profile = viewers.clean_profile(parsed.get("profil"), VIEWER_PROFILE_MAX)
+            message = {**message, "answer": answer, "profile": profile}
+            now = story_mode.view_of(GAMES.state())
+            if now is None or now.get("title") != view.get("title"):
+                self._story_desk.failed()      # the reading ended during the LLM call
+                self._story_given_up(message)
+                return
+            self._story_desk.ready(message)
+        except Exception as e:   # whatever failed, the next message must be welcome
+            self.get_logger().error(f"Story message error: {e}")
+            self._emit("error", interaction, message=str(e))
+            self._story_desk.failed()
+            self._remember(viewer)
+
+    def _story_given_up(self, message: dict):
+        """An answer the reader never asked for (reading stopped): the message is missed."""
+        self._emit("ignored", message["interaction"], source="story", body=message["body"],
+                   text=message["text"], reason="story_unsaid")
+        self._remember(message["viewer"], profile=message["profile"])
+
+    def _story_reply(self, body: dict) -> tuple[int, dict]:
+        """POST /story/reply: the reader is between two passages, the pending answer is
+        said now ({"said": false} when there is none)."""
+        if body.get("drop") is True:
+            self._story_desk.drop()
+            return 200, {"said": False}
+        self._story_desk.set_delay(body.get("chat_delay_s"))
+        if not self._story_desk.waiting():
+            return 200, {"said": False}
+        if not self._infer_lock.acquire(timeout=5):
+            return 503, {"error": "busy"}
+        try:
+            message = self._story_desk.take()
+            if message is None:
+                return 200, {"said": False}
+            answer = message["answer"]
+            voices = any(body_rules.is_voice(b) and self._body_connected.get(b, False)
+                         for b in BODY_REGISTRY)
+            self._publish_emotion("neutral")
+            self._publish_cognitive("responding")
+            self._dispatch_actions([{"body": message["body"], "type": "speech",
+                                     "text": answer["speech"]}], message["interaction"])
+            # A "chut" leaves the message unanswered in the viewer's memory.
+            self._remember(message["viewer"],
+                           "" if answer["kind"] == "off_topic" else answer["speech"],
+                           message["profile"])
+            return 200, {"said": True, "voices": voices}
+        except Exception as e:
+            self.get_logger().error(f"Story reply error: {e}")
+            self._emit("error", message=str(e))
+            return 500, {"error": str(e)}
+        finally:
+            self._infer_lock.release()
+            self._publish_cognitive("listening")
+
+    # ─────────────────────────────────────────────────────────────────────────
     # Actions already computed (storyteller), no LLM
     # ─────────────────────────────────────────────────────────────────────────
 
@@ -1254,6 +1380,10 @@ class BodyGatewayNode(Node):
                                                self._gesture_emotions.get(nao, []))
         except ValueError as e:
             return 400, {"error": str(e)}
+        self._story_desk.set_delay(body.get("chat_delay_s"))
+        # An answer to a viewer goes between two passages: nothing queues before it.
+        if body.get("ahead") and self._story_desk.waiting():
+            return 409, {"error": "a reply is waiting"}
         # An answer being computed or played out goes first: the caller retries.
         if not self._infer_lock.acquire(timeout=5):
             return 503, {"error": "busy"}
@@ -1300,6 +1430,13 @@ class BodyGatewayNode(Node):
         if not self._infer_lock.acquire(blocking=False):
             self.get_logger().warn("Inférence en cours — ignoré")
             self._emit("ignored", source=source, body=body_id, text=user_input, reason="busy")
+            return
+
+        # No dream during a story.  What happens in the room (a touch) still gets its
+        # reaction, like "ok nao" and Open WebUI.
+        if is_dream and story_mode.view_of(GAMES.state()) is not None:
+            self._infer_lock.release()
+            self._emit("ignored", source=source, body=body_id, text=user_input, reason="story")
             return
 
         interaction = events.new_id()

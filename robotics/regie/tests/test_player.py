@@ -13,7 +13,7 @@ import unittest
 REGIE = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REGIE))
 
-from storyteller import player, prerecording, web  # noqa: E402
+from storyteller import player, prerecording, settings, web  # noqa: E402
 
 HEADER = {"title": "Voyage", "author": "Jules Verne", "year": 1864, "chapters": 3}
 
@@ -38,7 +38,22 @@ class Bodies:
         self.fail = False
         self.busy = 0
         self._speaking = False
+        self.replies = []       # answers to viewers waiting in body-gateway
+        self.asked = []         # orders of the reply requests
         self._cond = threading.Condition()
+
+    def reply(self, order):
+        with self._cond:
+            if order.get("drop"):
+                self.replies.clear()
+                return False
+            self.asked.append(order)
+            if not self.replies:
+                return False
+            self.said.append(self.replies.pop(0))
+            self._speaking = True
+            self._cond.notify_all()
+            return True
 
     def perform(self, order):
         with self._cond:
@@ -46,6 +61,8 @@ class Bodies:
                 raise OSError("down")
             if self.busy:
                 self.busy -= 1
+                return None
+            if order.get("ahead") and self.replies:
                 return None
             self.orders.append(order)
             self.said.append(order["actions"][0]["text"])
@@ -586,6 +603,129 @@ class TestRoutes(Base):
         self.assertEqual(routes.post("/stories/seek", {"unit": "page", "delta": 1})[0], 409)
         self.assertEqual(routes.post("/stories/play", {"story": "voyage"})[1]["status"], "playing")
         self.assertEqual(routes.post("/stories/nope", {})[0], 404)
+
+
+class TestViewerReplies(Base):
+
+    def test_the_reply_follows_the_passage_which_is_then_read_again(self):
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Bonjour !")
+        self.hear("Bonjour !", "t1", "t2")
+
+    def test_a_text_is_read_again_only_once(self):
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Chut !")
+        self.hear("Chut !", "t1")
+        self.bodies.replies.append("Bonjour !")
+        self.hear("Bonjour !", "t2")
+
+    def test_the_story_clock_stands_still_during_a_reply(self):
+        now = [0.0]
+        self.player.clock = player.Clock(lambda: now[0])
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Chut !")
+        self.bodies.finish()
+        self.bodies.wait(3)
+        at = self.player.clock.ms()
+        now[0] += 60
+        self.assertEqual(self.player.clock.ms(), at)
+
+    def test_nothing_is_sent_ahead_of_a_waiting_reply(self):
+        self.bodies.voices = True
+        self.start()
+        self.bodies.finish()
+        self.bodies.wait(3)                      # t1, and t2 queued behind it
+        self.bodies.replies.append("Chut !")
+        self.bodies.finish()                     # t2 starts: t3 is refused
+        self.bodies.finish()
+        self.assertEqual(self.bodies.wait(4), "Chut !")
+        self.bodies.finish()
+        self.assertEqual(self.bodies.wait(5), "t2")
+
+    def test_a_sound_is_replayed_with_the_text_before_it(self):
+        (self.root / "_sounds").mkdir()
+        (self.root / "_sounds" / "boum.mp3").write_bytes(b"ID3x")
+        entries = [ENTRIES[0], {"sound": "boum", "theme": "boum", "seg": 1, "chapter": 1,
+                                "file": "boum.mp3"}, ENTRIES[1]]
+        self.write("noisy", HEADER, entries)
+        self.player.play("noisy")
+        self.bodies.wait(1)
+        self.hear("t1", "[boum]")
+        self.bodies.replies.append("Chut !")
+        self.hear("Chut !", "t1", "[boum]", "t2")
+
+    def test_a_seek_wins_over_the_repeat(self):
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Chut !")
+        self.player.seek("passage", 1)
+        self.hear("Chut !", "t2")
+
+    def test_a_pause_asked_applies_after_the_reply(self):
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Chut !")
+        self.player.pause()
+        self.hear("Chut !")
+        self.finish_to("paused")
+        self.player.play()
+        self.assertEqual(self.bodies.wait(4), "t1")
+
+    def test_a_stop_asked_drops_the_reply(self):
+        self.start()
+        self.hear("t1")
+        self.bodies.replies.append("Chut !")
+        self.player.stop()
+        self.finish_to("stopped")
+        self.player._worker.join(3)
+        self.assertEqual(self.bodies.replies, [])
+        self.assertEqual(self.player.state()["seg"], 2)
+
+    def test_a_reply_is_said_while_paused(self):
+        self.player.REPLY_POLL_S = 0.01
+        self.start()
+        self.hear("t1")
+        self.player.pause()
+        self.finish_to("paused")
+        self.bodies.replies.append("Chut !")
+        self.assertEqual(self.bodies.wait(3), "Chut !")
+        self.bodies.finish()
+        self.assertEqual(self.player.state()["status"], "paused")
+        self.player.play()
+        self.assertEqual(self.bodies.wait(4), "t2")
+
+    def test_the_delay_set_on_the_page_goes_with_each_order(self):
+        self.player.chat_delay = lambda: 30
+        self.start()
+        self.hear("t1", "t2")
+        self.assertEqual({o["chat_delay_s"] for o in self.bodies.orders + self.bodies.asked},
+                         {30})
+
+
+class TestSettings(unittest.TestCase):
+
+    def test_default_save_and_refusals(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(settings.load(root), {"chat_delay_s": 120})
+            self.assertEqual(settings.save(root, {"chat_delay_s": 0}), {"chat_delay_s": 0})
+            for bad in (None, -1, 3601, 1.5, "10", True):
+                with self.assertRaises(ValueError):
+                    settings.save(root, {"chat_delay_s": bad})
+            self.assertEqual(settings.chat_delay(root), 0)
+            (pathlib.Path(root) / settings.FILE).write_text("[]")
+            self.assertEqual(settings.chat_delay(root), 120)
+
+    def test_routes(self):
+        with tempfile.TemporaryDirectory() as root:
+            routes = web.StoryRoutes({"STORIES_DIR": root})
+            self.assertEqual(routes.post("/stories/settings", {"chat_delay_s": 45}),
+                             (200, {"chat_delay_s": 45}))
+            self.assertEqual(routes.get("/stories/settings", {}), (200, {"chat_delay_s": 45}))
+            self.assertEqual(routes.post("/stories/settings", {})[0], 409)
+            self.assertEqual(routes.player().chat_delay(), 45)
 
 
 if __name__ == "__main__":

@@ -183,5 +183,37 @@ OBS scene can follow it with `story=<scene>` in `OBS_SCENES`
 also stops the reading after the current passage. An error of body-gateway stops the
 reading and gives the activity back.
 
-Chat messages and "ok nao" are still answered between two passages; a dedicated story
-mode is not there yet.
+## Viewers during a reading
+
+While the story is the running activity, a `!nao` chat message cannot command the
+reading and is not answered like usual. One call to the chat's LLM
+(`BRAIN_*` of `body-gateway`) sorts it and writes the answer:
+
+| Kind | NAO says |
+|---|---|
+| `book_question` | a short answer, without spoiling what comes next |
+| `greeting` | a greeting |
+| `off_topic` | a "shush": it is reading (the message stays missed in the viewer's memory) |
+
+The LLM gets the title, the author, the chapter and what NAO remembers of the viewer,
+never the text of the book. The no-spoiler rule is an instruction of the prompt: a
+model that knows the book could still break it.
+
+The answer is said at the end of the passage being read (one passage later when the
+next one was already sent), then NAO reads the last text again and goes on (a text is
+read again once only). A seek asked meanwhile wins over the repeat. Paused, the answer
+is said within a few seconds. An answer still waiting when the reading ends (⏹, end of
+the book, `!stop`), or not asked for within 3 minutes, is dropped.
+
+One message at a time: after one, no other is processed during **Délai entre deux
+messages**, set on the stories page (120 s by default, applied from the next passage
+read). The messages refused are kept as missed. The régie shows each message, its kind
+and its answer, or why it was ignored.
+
+"ok nao", a message typed in Open WebUI and a touch on a sensor happen in real life,
+ahead of the stream: they are answered as usual, as soon as the LLM has answered,
+between two passages (the next one may wait), without reading anything again. Like
+outside a story, "ok nao" or a touch is lost if another answer is being computed.
+Dreams are skipped. Without games (`GAME_TOKEN` empty) there is no activity, so no
+story mode: messages are answered between two passages. Redeploy `body-gateway` and
+`regie` together.

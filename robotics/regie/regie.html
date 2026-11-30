@@ -232,7 +232,13 @@ function renderInput(ev) {
 
 function renderIgnored(ev) {
   const card = newCard(ev, "ignored");
-  const why = ev.reason === "wake_word" ? "sans mot de réveil" : "cerveau occupé";
+  const why = {
+    wake_word: "sans mot de réveil",
+    story: "histoire en cours",
+    story_busy: "histoire : un message est déjà en cours",
+    story_delay: "histoire : délai entre deux messages",
+    story_unsaid: "histoire : réponse jamais dite",
+  }[ev.reason] || "cerveau occupé";
   const row = h("div", "row");
   row.append(h("span", "time", clock(ev.t)), h("span", "badge", SOURCE_NAME[ev.source] || ev.source),
              h("span", "muted", `ignoré (${why}) :`), h("span", "", short(ev.text, 160)));
