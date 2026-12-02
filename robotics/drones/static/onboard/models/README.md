@@ -6,7 +6,8 @@ in the repository yet: it has to be trained once with this folder, then copied h
 
 | File | Role |
 |---|---|
-| `train_ok_nao.ipynb` | Colab notebook: the whole training, from start to the `.onnx` |
+| `train_ok_nao.sh` | The whole training in an Ubuntu or WSL2 terminal, no Jupyter |
+| `train_ok_nao.ipynb` | Colab notebook: the same training, from start to the `.onnx` |
 | `generate_clips_fr.py` | French synthetic voices (edge-tts + Piper), positive and negative |
 | `ok_nao.yml` | `openwakeword.train` configuration |
 
@@ -31,7 +32,15 @@ The simplest: open `train_ok_nao.ipynb` in
 repository `Monolithoid/ia-agent`), choose a T4 GPU and run everything. Allow 1 to 2
 hours. The last cell downloads `ok_nao.onnx`.
 
-What the notebook does, to redo it elsewhere (Linux PC with a GPU):
+On an Ubuntu PC or Windows with WSL2 (NVIDIA GPU recommended, ~30 GB of disk), without
+Jupyter:
+
+```bash
+curl -LO https://raw.githubusercontent.com/Monolithoid/ia-agent/main/robotics/drones/static/onboard/models/train_ok_nao.sh
+bash train_ok_nao.sh            # works in ~/ok-nao, can be re-run
+```
+
+What the script and the notebook do, to redo it elsewhere (Linux PC with a GPU):
 
 1. **French voices**: openWakeWord's generator only speaks English,
    `generate_clips_fr.py` replaces it:
@@ -52,8 +61,10 @@ What the notebook does, to redo it elsewhere (Linux PC with a GPU):
      clips come from voices absent from training. `--no-edge` to work offline (Piper
      only).
 
-2. **Augmentation**: reverberation (MIT impulse responses), background noise
-   (AudioSet, FMA music), then feature computation:
+2. **Augmentation**: reverberation (MIT impulse responses), background noise (2000
+   AudioSet clips, white, pink and brown noise generated locally, FMA music if it can
+   be downloaded, and your own recordings of the room if there are any in `fma/`),
+   then feature computation:
    `python -m openwakeword.train --training_config ok_nao.yml --augment_clips`.
    `train.py` always imports `generate_samples`: an empty module in `./stub` is
    enough (never pass `--generate_clips`).
