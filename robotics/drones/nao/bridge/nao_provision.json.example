@@ -10,12 +10,11 @@
     "volume": 50
   },
   "bridge": {
-    "modules": ["led", "motion", "stiffness", "gesture", "stop"],
+    "modules": ["led", "motion", "stiffness", "gesture", "stop", "trajectory"],
     "audio_capture": false,
     "motion_limits": {
       "max_speed": 0.3,
-      "joint_margin": 0.05,
-      "joint_ranges": {"HeadPitch": [-0.4, 0.3]},
+      "joint_margin": 0.03,
       "walk_max": 0.5
     }
   }

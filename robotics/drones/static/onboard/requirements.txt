@@ -1,13 +1,13 @@
-# Drone statique — dépendances Python 3 (Ubuntu ou Raspberry Pi OS 64 bits)
-numpy>=1.24
-websocket-client>=1.6
-sounddevice>=0.4.6        # nécessite libportaudio2 (apt)
-opencv-python-headless>=4.8
-pyusb>=1.2                # ReSpeaker USB ; nécessite libusb-1.0-0 (apt)
-# Mot de réveil local (WAKE_MODE=local) : dépendances d'openWakeWord, qui
-# s'installe à part sans les siennes (requirements-wakeword.txt).
-onnxruntime>=1.16
-scipy>=1.10
-scikit-learn>=1.2
-tqdm>=4.64
-requests>=2.28
+# Static drone — Python 3 dependencies (Ubuntu or Raspberry Pi OS 64-bit)
+numpy>=2.5.5
+websocket-client>=1.9.2
+sounddevice>=0.5.6        # needs libportaudio2 (apt)
+opencv-python-headless>=5.1.0.95
+pyusb>=1.3.1                # ReSpeaker USB; needs libusb-1.0-0 (apt)
+# Local wake word (WAKE_MODE=local): openWakeWord's dependencies, as it
+# is installed separately without its own (requirements-wakeword.txt).
+onnxruntime>=1.32.0
+scipy>=1.18.1
+scikit-learn>=1.9.1
+tqdm>=4.70.1
+requests>=2.34.2

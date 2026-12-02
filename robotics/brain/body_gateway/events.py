@@ -6,18 +6,24 @@ one JSON object per message), for the régie and any ROS tool (Lichtblick, rqt,
 Every message shares these fields:
   v      schema version (1)
   t      Unix time in seconds
-  kind   input | ignored | wake | decision | action | error | bodies
+  kind   input | ignored | wake | decision | action | game | error | bodies
   id     interaction id: the input, the LLM decision and the actions it
          produced share it ("" for events outside an interaction)
 
-  input     source (webui|twitch|voice|sensor|dream), body, text, author
-  ignored   source, body, text, reason (wake_word|busy)
+  input     source (webui|twitch|voice|sensor|dream|game|story), body, text, author
+  ignored   source, body, text, reason (wake_word|busy; while a story is read:
+            story, story_busy, story_delay, story_unsaid, story_mode.py)
   wake      source, body, text: lone wake word heard, the next sentence goes
             to the LLM; detector "local", model and score (0..1) when the static
             drone detected it itself (WAKE_MODE=local, openWakeWord)
-  decision  thoughts, emotion, energy, actions (as returned by the LLM), duration_s
+  decision  thoughts, emotion, energy, actions (as returned by the LLM), duration_s,
+            profile (new Twitch viewer profile, only when the LLM wrote one)
   action    type, requested (body named by the LLM), targets (bodies it went to),
             connected {target: bool}, detail (short text)
+  game      event (kind settled by game-master: started, won, refused…), ok, text,
+            by (player), game (id of the running game, "" when over); ADR 010.
+            event "hidden_call": a hidden LLM call game-master asked for (text = its
+            purpose only, duration_s)
   error     message
   bodies    connected {body: bool}, state (IDLE|AWAKE|DREAMING)
 
@@ -75,6 +81,8 @@ def action_detail(action: dict) -> str:
         return action.get("color", "")
     if kind == "move":
         return f"x={action.get('x', 0)} y={action.get('y', 0)} θ={action.get('theta', 0)}"
+    if kind == "gesture":
+        return f"{action.get('emotion', '')} {action.get('intensity', '')}".strip()
     if kind == "look":
         return f"yaw={action.get('yaw', 0)}"
     return ""

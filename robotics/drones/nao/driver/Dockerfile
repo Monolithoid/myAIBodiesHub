@@ -1,6 +1,6 @@
 FROM ros:humble-ros-base
 
-# Build context : robotics/ (pour inclure robotics/shared/)
+# Build context: robotics/ (to include robotics/shared/)
 #   docker build -f robotics/drones/nao/driver/Dockerfile robotics
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -20,7 +20,7 @@ WORKDIR /ros2_ws
 COPY drones/nao/driver/requirements.txt .
 RUN pip3 install --no-cache-dir -r requirements.txt
 
-COPY shared/speech_services.py drones/nao/driver/naoqi_driver_node.py drones/nao/driver/motion_policy.py ./
+COPY shared/speech_services.py drones/nao/driver/naoqi_driver_node.py drones/nao/driver/motion_policy.py drones/nao/driver/led_sync.py ./
 
 CMD ["/bin/bash", "-c", \
      "source /opt/ros/humble/setup.bash && exec python3 /ros2_ws/naoqi_driver_node.py"]

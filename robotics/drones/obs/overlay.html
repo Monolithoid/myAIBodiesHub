@@ -14,14 +14,36 @@
   Les phrases reçues entre-temps sont jouées après ce clic.
 -->
 <style>
+  /* Layout knobs: override them from OBS (browser source > Custom CSS), e.g.
+     :root { --caption-bottom: auto; --caption-top: 5%; }  — see docs/obs-overlays.md.
+     The caption box shrinks to its text and stays centred between
+     --caption-left and --caption-right. */
+  :root {
+    --caption-top: auto;
+    --caption-bottom: 6%;
+    --caption-left: 4%;
+    --caption-right: 4%;
+    --caption-max-width: 92%;
+    --caption-font-size: 30px;
+    --caption-text-align: center;
+    --caption-bg: #000;
+    --caption-color: #ffff00;
+    --caption-radius: 0;
+    --caption-sound-color: #c77dff;
+  }
   html, body { margin: 0; background: transparent; overflow: hidden;
                font-family: system-ui, sans-serif; }
-  #caption { position: absolute; left: 4%; right: 4%; bottom: 6%;
-             padding: 14px 20px; border-radius: 12px;
-             background: rgba(10, 12, 24, 0.78); color: #fff;
-             font-size: 30px; line-height: 1.3;
+  #caption { position: absolute; top: var(--caption-top); bottom: var(--caption-bottom);
+             left: var(--caption-left); right: var(--caption-right);
+             margin: 0 auto; width: fit-content; max-width: var(--caption-max-width);
+             box-sizing: border-box;
+             padding: 14px 20px; border-radius: var(--caption-radius);
+             background: var(--caption-bg); color: var(--caption-color);
+             font-size: var(--caption-font-size); line-height: 1.3;
+             text-align: var(--caption-text-align);
              opacity: 0; transition: opacity 0.3s; }
   #caption.on { opacity: 1; }
+  #caption.sound { color: var(--caption-sound-color); }
   #unlock { position: absolute; top: 4%; left: 4%; display: none;
             padding: 8px 14px; border-radius: 8px;
             background: #b3261e; color: #fff; font-size: 20px; }
@@ -39,17 +61,20 @@
   const pending = [];
   let playing = false;
   let blocked = false;
+  let hideTimer = null;
 
   function speaking(state) {
-    fetch(`speaking?token=${q}`, {
+    return fetch(`speaking?token=${q}`, {
       method: "POST",
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({speaking: state}),
+      signal: AbortSignal.timeout(2000),   // the next sentence waits for this answer
     }).catch(() => {});
   }
 
   function show(ev) {
     caption.textContent = ev.text;
+    caption.classList.toggle("sound", !!ev.sound);   // a story's noise: "[coup de feu]"
     if (ev.text) caption.classList.add("on");
   }
 
@@ -58,9 +83,18 @@
     const ev = pending.shift();
     playing = true;
     show(ev);
+    clearTimeout(hideTimer);
+    let ended = false;
     const done = () => {
-      speaking(false);
-      setTimeout(() => { caption.classList.remove("on"); playing = false; next(); }, 1500);
+      if (ended) return;   // a failed load fires both onerror and play()'s rejection
+      ended = true;
+      // A queued sentence follows at once (once "false" is in, so the two do not
+      // cross); the caption of the last one stays a moment.
+      speaking(false).finally(() => {
+        playing = false;
+        hideTimer = setTimeout(() => caption.classList.remove("on"), 1500);
+        next();
+      });
     };
     const audio = new Audio(`audio/${ev.id}.mp3?token=${q}`);
     audio.onplay = () => speaking(true);

@@ -1,16 +1,17 @@
-name: Build & Push — Images robotiques
+name: Build & Push — Robotics images
 
-# Publie sept images sur Docker Hub :
-#   monolithoid/naoqi-bridge  → Python 3.12 Alpine, HTTP bridge Flask vers NAO
-#   monolithoid/nao-core      → ROS2 Humble, naoqi-driver + cognitive-renderer + motion-engine
-#                               + static-driver (drone statique, ADR 004)
-#   monolithoid/body-gateway  → ROS2 Humble, pont LLM ↔ bus ROS2
+# Publishes eight images to Docker Hub:
+#   monolithoid/naoqi-bridge  → Python 3.12 Alpine, Flask HTTP bridge to NAO
+#   monolithoid/nao-core      → ROS2 Humble, naoqi-driver + cognitive-renderer
+#                               + static-driver (static drone, ADR 004)
+#   monolithoid/body-gateway  → ROS2 Humble, LLM ↔ ROS2 bus bridge
 #   monolithoid/ros2-bridge   → ROS2 Humble + rosbridge_server WebSocket :9090
-#   monolithoid/twitch-input  → Python 3.12, entrée tchat Twitch « !nao » → body-gateway
-#   monolithoid/obs-agent     → Python 3.12, voix de NAO dans OBS (corps « voix » via rosbridge)
-#   monolithoid/regie         → Python 3.12, page de régie : flux /events en direct (via rosbridge)
+#   monolithoid/twitch-input  → Python 3.12, Twitch chat input "!nao" → body-gateway
+#   monolithoid/obs-agent     → Python 3.12, NAO's voice in OBS ("voice" body through rosbridge)
+#   monolithoid/regie         → Python 3.12, control room page: live /events stream (through rosbridge)
+#   monolithoid/game-master   → Python 3.12, games with the viewers (ADR 010)
 #
-# Secrets requis :
+# Required secrets:
 #   DOCKERHUB_USERNAME : monolithoid
 #   DOCKERHUB_TOKEN    : Docker Hub → Account Settings → Security → New Access Token
 
@@ -26,6 +27,7 @@ on:
       - 'robotics/inputs/**'
       - 'robotics/shared/**'
       - 'robotics/regie/**'
+      - 'robotics/games/**'
       - '.github/workflows/build-robotics.yml'
 
   workflow_dispatch:
@@ -75,28 +77,33 @@ jobs:
 
           - name: regie
             image: monolithoid/regie
-            context: ./robotics/regie
+            context: ./robotics
             dockerfile: ./robotics/regie/Dockerfile
+
+          - name: game-master
+            image: monolithoid/game-master
+            context: ./robotics/games
+            dockerfile: ./robotics/games/Dockerfile
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@v4
 
       - name: Docker metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@v6
         with:
           images: ${{ matrix.image }}
           tags: |
@@ -105,7 +112,7 @@ jobs:
             type=sha,prefix=sha-,format=short
 
       - name: Build and push
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@v7
         with:
           context: ${{ matrix.context }}
           file: ${{ matrix.dockerfile }}
@@ -118,9 +125,9 @@ jobs:
 
       - name: Build summary
         run: |
-          echo "## ${{ matrix.name }} publié" >> $GITHUB_STEP_SUMMARY
+          echo "## ${{ matrix.name }} published" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Tag | Commande |" >> $GITHUB_STEP_SUMMARY
+          echo "| Tag | Command |" >> $GITHUB_STEP_SUMMARY
           echo "|---|---|" >> $GITHUB_STEP_SUMMARY
           echo "| latest | \`docker pull ${{ matrix.image }}:latest\` |" >> $GITHUB_STEP_SUMMARY
           echo "| build  | \`docker pull ${{ matrix.image }}:build-${{ github.run_number }}\` |" >> $GITHUB_STEP_SUMMARY
