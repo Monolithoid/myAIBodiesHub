@@ -1,0 +1,74 @@
+version: 2
+updates:
+  - package-ecosystem: pip
+    directory: /robotics/brain/body_gateway
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/drones/nao/bridge
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/drones/nao/driver
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/drones/obs
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/drones/static/onboard
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/games
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/inputs/twitch
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /robotics/regie
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      all:
+        patterns: ["*"]
