@@ -1,2 +1,2 @@
 requests>=2.34.2
-edge-tts>=7.4.1
+edge-tts>=7.4.2
