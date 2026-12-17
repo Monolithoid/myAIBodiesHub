@@ -5,7 +5,9 @@ version: "3.8"
 # ============================================================
 # Publicly exposed:
 #   chat.${DOMAIN}   → Open WebUI  (port 3000)
-#   ollama.${DOMAIN} → API Ollama  (port 11434)
+#
+# Ollama (port 11434) is NOT public: bound to 127.0.0.1, no authentication.
+# Remote access: SSH tunnel (ssh -L 11434:localhost:11434 $VPS_USER@${DOMAIN}).
 #
 # Internal services (SSH tunnel only):
 #   n8n          → port 5678
@@ -34,7 +36,8 @@ version: "3.8"
 # Variables to set in Coolify → Environment Variables:
 #   DOMAIN                   : your domain (e.g. mon-domain.com)
 #   DOCKERHUB_USERNAME       : your Docker Hub username
-#   OLLAMA_API_KEYS          : openssl rand -hex 32
+#   OLLAMA_API_KEYS          : openssl rand -hex 32 (NOT enforced by Ollama itself; only
+#                              forwarded as a bearer token to proxies/providers)
 #   WEBUI_SECRET_KEY         : openssl rand -hex 32
 #   N8N_BASIC_AUTH_PASSWORD  : a password of your choice
 #   OAUTH_CLIENT_ID          : Google Cloud Console → OAuth 2.0
@@ -109,8 +112,11 @@ services:
     image: ollama/ollama:latest
     container_name: ollama
     restart: unless-stopped
+    # Loopback only: Ollama has no authentication, and Docker-published ports
+    # bypass ufw. Containers reach it through http://ollama:11434 (ai-network);
+    # body-gateway (network_mode: host) uses http://localhost:11434.
     ports:
-      - "11434:11434"
+      - "127.0.0.1:11434:11434"
     volumes:
       - /opt/ia/ollama:/root/.ollama
     environment:
