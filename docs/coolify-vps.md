@@ -72,7 +72,6 @@ Traefik which container port to send the traffic to). The names below are exampl
 | Service | Domains field in Coolify (example) | Role |
 |---|---|---|
 | `open-webui` | `https://chat.$DOMAIN:8080` | Open WebUI |
-| `ollama` | `https://ollama.$DOMAIN:11434` | Ollama API |
 | `rosbridge-proxy` | `https://rosbridge.$DOMAIN:80` | rosbridge (static drone, NAO relay); TLS only |
 | `obs-agent` | `https://obs.$DOMAIN:8096` | OBS overlay, stream voice ([ADR 005](decisions/005-avatar-twitch.md)) |
 | `regie` | `https://regie.$DOMAIN:8097` | Live view of the streams ([ADR 007](decisions/007-regie-topic-events.md)) |
