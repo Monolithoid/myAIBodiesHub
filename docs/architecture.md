@@ -58,7 +58,7 @@ ia-agent/
 | Container | Role | Port | Access |
 |---|---|---|---|
 | `ollama` | LLM engine | 11434 | Loopback only (127.0.0.1), SSH tunnel |
-| `open-webui` | Chat / agents interface | 3000→8080 | Public (Google SSO) |
+| `open-webui` | Chat / agents interface | 3000→8080 | Public through Traefik only (Google SSO); host port bound to 127.0.0.1 |
 | `n8n` | Workflow orchestrator | 5678 | SSH tunnel |
 | `chromadb` | Vector memory | 8000 | Internal only |
 | `whisper-asr` | Speech transcription (STT) | 9000 | Internal only |
