@@ -137,7 +137,9 @@ services:
     container_name: open-webui
     restart: unless-stopped
     ports:
-      - "3000:8080"
+      # Loopback only: Docker-published ports bypass ufw. Traefik reaches the
+      # container on ai-network (8080); body-gateway (host network) uses localhost:3000.
+      - "127.0.0.1:3000:8080"
     volumes:
       - /opt/ia/webui:/app/backend/data
     environment:
